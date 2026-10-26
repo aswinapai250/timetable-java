@@ -1,4 +1,5 @@
 package com.asiet.aids.timetable.ui;
+import com.asiet.aids.timetable.service.ExcelImportService;
 
 import com.asiet.aids.timetable.dao.ClassGroupDAO;
 import com.asiet.aids.timetable.dao.TimetableEntryDAO;
@@ -93,6 +94,9 @@ topPanel.add(teacherPicker);
 topPanel.add(regenerateButton);
 topPanel.add(refreshButton);
 topPanel.add(addClassButton);
+JButton importButton = new JButton("Import Excel");
+importButton.addActionListener(e -> onImportExcelClicked());
+topPanel.add(importButton);
         tableModel = new DefaultTableModel(COLUMNS, 0) {
             @Override
             public boolean isCellEditable(int row, int column) {
@@ -315,6 +319,41 @@ for (int i = 1; i <= 5; i++) {
             sb.append(" @ ").append(e.getRoom().getRoomName());
         }
         return sb.toString();
+    }
+        private void onImportExcelClicked() {
+        JFileChooser chooser = new JFileChooser();
+        chooser.setDialogTitle("Choose the import template (.xlsx)");
+        chooser.setFileFilter(new javax.swing.filechooser.FileNameExtensionFilter(
+                "Excel workbook (*.xlsx)", "xlsx"));
+        if (chooser.showOpenDialog(this) != JFileChooser.APPROVE_OPTION) return;
+
+        ExcelImportService importer = new ExcelImportService();
+        try {
+            ExcelImportService.Report report = importer.analyze(chooser.getSelectedFile());
+
+            JTextArea area = new JTextArea(report.summary(), 20, 90);
+            area.setEditable(false);
+            area.setLineWrap(true);
+            area.setWrapStyleWord(true);
+            JScrollPane scroll = new JScrollPane(area);
+
+            if (!report.hasWork()) {
+                JOptionPane.showMessageDialog(this, scroll,
+                        "Import preview - nothing to import", JOptionPane.INFORMATION_MESSAGE);
+                return;
+            }
+            int choice = JOptionPane.showConfirmDialog(this, scroll,
+                    "Import preview - import the classes under WILL IMPORT?",
+                    JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
+            if (choice != JOptionPane.OK_OPTION) return;
+
+            importer.execute(report);
+            JOptionPane.showMessageDialog(this, "Imported: " + report.importedNames(),
+                    "Import complete", JOptionPane.INFORMATION_MESSAGE);
+            loadClasses();
+        } catch (Exception ex) {
+            showError("Import failed: " + ex.getMessage());
+        }
     }
     private void showError(String message) {
         JOptionPane.showMessageDialog(this, message, "Error", JOptionPane.ERROR_MESSAGE);

@@ -218,17 +218,31 @@ public class TimetableGenerationService {
         return true;
     }
 
-    private boolean canPlaceLabBlock(List<TimetableEntry> placed, ClassGroup classGroup, SessionUnit task,
+        private boolean canPlaceLabBlock(List<TimetableEntry> placed, ClassGroup classGroup, SessionUnit task,
                                       Room lab, List<Slot> block) {
         int classId = classGroup.getClassId();
         int teacherId = task.teacher.getTeacherId();
-        Integer batchId = (task.batch != null) ? task.batch.getBatchId() : null;
 
         int teacherCountSoFar = 0;
         for (TimetableEntry e : placed) {
             if (e.getTeacher().getTeacherId() == teacherId) teacherCountSoFar++;
         }
         if (teacherCountSoFar + block.size() > task.teacher.getMaxWeeklyHours()) return false;
+
+        Set<Integer> blockSlotIds = new HashSet<>();
+        for (Slot slot : block) blockSlotIds.add(slot.getSlotId());
+                // if the other batch already has this same lab placed, this batch must join exactly that block
+        Set<Integer> partnerSlotIds = new HashSet<>();
+        for (TimetableEntry e : placed) {
+            if (task.batch != null
+                    && e.getClassGroup().getClassId() == classId
+                    && e.getSubject().getSubjectId() == task.subject.getSubjectId()
+                    && e.getBatch() != null
+                    && e.getBatch().getBatchId() != task.batch.getBatchId()) {
+                partnerSlotIds.add(e.getSlot().getSlotId());
+            }
+        }
+        if (!partnerSlotIds.isEmpty() && !partnerSlotIds.containsAll(blockSlotIds)) return false;
 
         for (Slot slot : block) {
             for (TimetableEntry e : placed) {
@@ -237,16 +251,24 @@ public class TimetableGenerationService {
                 if (e.getTeacher().getTeacherId() == teacherId) return false;
                 if (e.getRoom().getRoomId() == lab.getRoomId()) return false;
 
-                if (e.getClassGroup().getClassId() == classId) return false;
+                if (e.getClassGroup().getClassId() == classId) {
+                    // only a different batch's lab may share this slot
+                    boolean otherBatchLab = task.batch != null
+                            && e.getBatch() != null
+                            && e.getSubject().isLab()
+                            && e.getBatch().getBatchId() != task.batch.getBatchId();
+                    if (!otherBatchLab) return false;
+                }
             }
         }
 
+        // one lab time-block per class per day: any lab entry that day must sit inside this block
         Slot.Day blockDay = block.get(0).getDay();
         for (TimetableEntry e : placed) {
             if (e.getClassGroup().getClassId() == classId
                     && e.getSlot().getDay() == blockDay
                     && e.getSubject().isLab()
-                    && e.getSubject().getSubjectId() != task.subject.getSubjectId()) {
+                    && !blockSlotIds.contains(e.getSlot().getSlotId())) {
                 return false;
             }
         }
