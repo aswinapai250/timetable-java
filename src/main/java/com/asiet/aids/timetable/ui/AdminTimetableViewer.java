@@ -1,16 +1,19 @@
 package com.asiet.aids.timetable.ui;
-import com.asiet.aids.timetable.service.ExcelImportService;
 
 import com.asiet.aids.timetable.dao.ClassGroupDAO;
+import com.asiet.aids.timetable.dao.ReservedPeriodDAO;
+import com.asiet.aids.timetable.dao.SlotDAO;
+import com.asiet.aids.timetable.dao.TeacherDAO;
+import com.asiet.aids.timetable.dao.TermDAO;
 import com.asiet.aids.timetable.dao.TimetableEntryDAO;
 import com.asiet.aids.timetable.exception.SchedulingException;
 import com.asiet.aids.timetable.model.ClassGroup;
-import com.asiet.aids.timetable.model.TimetableEntry;
-import com.asiet.aids.timetable.service.TimetableGenerationService;
-
-import com.asiet.aids.timetable.dao.TeacherDAO;
 import com.asiet.aids.timetable.model.Slot;
 import com.asiet.aids.timetable.model.Teacher;
+import com.asiet.aids.timetable.model.Term;
+import com.asiet.aids.timetable.model.TimetableEntry;
+import com.asiet.aids.timetable.service.ExcelImportService;
+import com.asiet.aids.timetable.service.TimetableGenerationService;
 
 import javax.swing.*;
 import javax.swing.table.DefaultTableModel;
@@ -24,18 +27,27 @@ public class AdminTimetableViewer extends JFrame {
     private final ClassGroupDAO classGroupDAO = new ClassGroupDAO();
     private final TimetableEntryDAO entryDAO = new TimetableEntryDAO();
     private final TimetableGenerationService engine = new TimetableGenerationService();
-
-    private JComboBox<ClassGroup> classPicker;
-    private JTable table;
-    private DefaultTableModel tableModel;
-
-    private JTable legendTable;
-    private DefaultTableModel legendModel;
     private final TeacherDAO teacherDAO = new TeacherDAO();
+    private final TermDAO termDAO = new TermDAO();
+    private final ReservedPeriodDAO reservedDAO = new ReservedPeriodDAO();
+    private final SlotDAO slotDAO = new SlotDAO();
+
+    private JComboBox<Term> termPicker;
     private JComboBox<String> modePicker;
+    private JComboBox<ClassGroup> classPicker;
     private JComboBox<Teacher> teacherPicker;
     private JButton regenerateButton;
     private JButton addClassButton;
+    private JButton importButton;
+    private JButton reserveButton;
+
+    private JTable table;
+    private DefaultTableModel tableModel;
+    private JTable legendTable;
+    private DefaultTableModel legendModel;
+
+    // true while the term list is being filled, so the picker does not reload classes half-way
+    private boolean loadingTerms = false;
 
     private static final String[] COLUMNS = {
             "Period", "MON", "TUE", "WED", "THU", "FRI"
@@ -45,58 +57,73 @@ public class AdminTimetableViewer extends JFrame {
             "Code", "Subject Name", "Teacher", "Room"
     };
 
+    private static final String FREE_LABEL = "Free";
+
     public AdminTimetableViewer() {
         super("Timetable Generator - Admin View");
         setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
-        setSize(800, 500);
         setSize(1400, 700);
         setLocationRelativeTo(null);
 
         buildUI();
+        loadTerms();
         loadClasses();
     }
 
     private void buildUI() {
         JPanel topPanel = new JPanel(new FlowLayout(FlowLayout.LEFT));
 
-modePicker = new JComboBox<>(new String[]{"Class", "Teacher"});
-modePicker.addActionListener(e -> onModeChanged());
+        termPicker = new JComboBox<>();
+        termPicker.addActionListener(e -> {
+            if (!loadingTerms) loadClasses();
+        });
 
-classPicker = new JComboBox<>();
-classPicker.addActionListener(e -> loadCurrentView());
+        modePicker = new JComboBox<>(new String[]{"Class", "Teacher"});
+        modePicker.addActionListener(e -> onModeChanged());
 
-teacherPicker = new JComboBox<>();
-teacherPicker.setVisible(false);
-teacherPicker.setRenderer(new DefaultListCellRenderer() {
-    @Override
-    public Component getListCellRendererComponent(JList<?> list, Object value,
-            int index, boolean isSelected, boolean cellHasFocus) {
-        super.getListCellRendererComponent(list, value, index, isSelected, cellHasFocus);
-        if (value instanceof Teacher) setText(((Teacher) value).getName());
-        return this;
-    }
-});
-teacherPicker.addActionListener(e -> loadCurrentView());
+        classPicker = new JComboBox<>();
+        classPicker.addActionListener(e -> loadCurrentView());
 
-regenerateButton = new JButton("Regenerate");
-regenerateButton.addActionListener(e -> onRegenerateClicked());
+        teacherPicker = new JComboBox<>();
+        teacherPicker.setVisible(false);
+        teacherPicker.setRenderer(new DefaultListCellRenderer() {
+            @Override
+            public Component getListCellRendererComponent(JList<?> list, Object value,
+                    int index, boolean isSelected, boolean cellHasFocus) {
+                super.getListCellRendererComponent(list, value, index, isSelected, cellHasFocus);
+                if (value instanceof Teacher) setText(((Teacher) value).getName());
+                return this;
+            }
+        });
+        teacherPicker.addActionListener(e -> loadCurrentView());
 
-JButton refreshButton = new JButton("Refresh");
-refreshButton.addActionListener(e -> loadCurrentView());
+        regenerateButton = new JButton("Regenerate");
+        regenerateButton.addActionListener(e -> onRegenerateClicked());
 
-addClassButton = new JButton("Add Class");
-addClassButton.addActionListener(e -> onAddClassClicked());
+        JButton refreshButton = new JButton("Refresh");
+        refreshButton.addActionListener(e -> loadCurrentView());
 
-topPanel.add(new JLabel("View:"));
-topPanel.add(modePicker);
-topPanel.add(classPicker);
-topPanel.add(teacherPicker);
-topPanel.add(regenerateButton);
-topPanel.add(refreshButton);
-topPanel.add(addClassButton);
-JButton importButton = new JButton("Import Excel");
-importButton.addActionListener(e -> onImportExcelClicked());
-topPanel.add(importButton);
+        addClassButton = new JButton("Add Class");
+        addClassButton.addActionListener(e -> onAddClassClicked());
+
+        importButton = new JButton("Import Excel");
+        importButton.addActionListener(e -> onImportExcelClicked());
+
+        reserveButton = new JButton("Reserved Periods");
+        reserveButton.addActionListener(e -> onReservePeriodsClicked());
+
+        topPanel.add(new JLabel("Term:"));
+        topPanel.add(termPicker);
+        topPanel.add(new JLabel("View:"));
+        topPanel.add(modePicker);
+        topPanel.add(classPicker);
+        topPanel.add(teacherPicker);
+        topPanel.add(regenerateButton);
+        topPanel.add(refreshButton);
+        topPanel.add(addClassButton);
+        topPanel.add(importButton);
+        topPanel.add(reserveButton);
+
         tableModel = new DefaultTableModel(COLUMNS, 0) {
             @Override
             public boolean isCellEditable(int row, int column) {
@@ -104,10 +131,12 @@ topPanel.add(importButton);
             }
         };
         table = new JTable(tableModel);
-table.getColumnModel().getColumn(0).setPreferredWidth(50);
-for (int i = 1; i <= 5; i++) {
-    table.getColumnModel().getColumn(i).setPreferredWidth(260);
-}
+        table.setRowHeight(36);
+        table.getColumnModel().getColumn(0).setPreferredWidth(50);
+        for (int i = 1; i <= 5; i++) {
+            table.getColumnModel().getColumn(i).setPreferredWidth(260);
+        }
+
         legendModel = new DefaultTableModel(LEGEND_COLUMNS, 0) {
             @Override
             public boolean isCellEditable(int row, int column) {
@@ -125,85 +154,177 @@ for (int i = 1; i <= 5; i++) {
         add(splitPane, BorderLayout.CENTER);
     }
 
+    // ---------------- TERMS ----------------
+
+    private void loadTerms() {
+        loadingTerms = true;
+        try {
+            termPicker.removeAllItems();
+            Term active = null;
+            for (Term t : termDAO.findAll()) {
+                termPicker.addItem(t);
+                if (t.isActive()) active = t;
+            }
+            if (active != null) termPicker.setSelectedItem(active);
+        } catch (SQLException ex) {
+            showError("Failed to load terms: " + ex.getMessage());
+        } finally {
+            loadingTerms = false;
+        }
+    }
+
+    /** True when the selected term is the active one; archived terms are view-only. */
+    private boolean viewingActiveTerm() {
+        Term term = (Term) termPicker.getSelectedItem();
+        return term == null || term.isActive();
+    }
+
     private void loadClasses() {
         try {
-            List<ClassGroup> classes = classGroupDAO.findAll();
+            Term term = (Term) termPicker.getSelectedItem();
+            List<ClassGroup> classes = (term == null)
+                    ? classGroupDAO.findInActiveTerm()
+                    : classGroupDAO.findByTerm(term.getTermId());
+
             classPicker.removeAllItems();
             for (ClassGroup c : classes) {
                 classPicker.addItem(c);
             }
+
+            boolean editable = viewingActiveTerm();
+            boolean teacherMode = "Teacher".equals(modePicker.getSelectedItem());
+            regenerateButton.setEnabled(editable && !teacherMode);
+            addClassButton.setEnabled(editable && !teacherMode);
+            importButton.setEnabled(editable && !teacherMode);
+            reserveButton.setEnabled(editable && !teacherMode);
+
             if (classPicker.getItemCount() > 0) {
                 loadTimetableForSelectedClass();
+            } else {
+                tableModel.setRowCount(0);
+                legendModel.setRowCount(0);
             }
         } catch (SQLException ex) {
             showError("Failed to load classes: " + ex.getMessage());
         }
     }
 
+    // ---------------- CLASS VIEW ----------------
+
     private void loadTimetableForSelectedClass() {
-    if (!"Class".equals(modePicker.getSelectedItem())) return;
-    legendModel.setColumnIdentifiers(LEGEND_COLUMNS);
-    ClassGroup selected = (ClassGroup) classPicker.getSelectedItem();
-    if (selected == null) return;
+        if (!"Class".equals(modePicker.getSelectedItem())) return;
+        legendModel.setColumnIdentifiers(LEGEND_COLUMNS);
+        ClassGroup selected = (ClassGroup) classPicker.getSelectedItem();
+        if (selected == null) return;
         try {
             List<TimetableEntry> entries = entryDAO.findByClassId(selected.getClassId());
 
             java.util.Map<String, List<TimetableEntry>> lookup = new java.util.HashMap<>();
-            java.util.Map<Integer, Object[]> legendRows = new java.util.LinkedHashMap<>();
-
             for (TimetableEntry entry : entries) {
                 String key = entry.getSlot().getDay() + "-" + entry.getSlot().getPeriod();
                 lookup.computeIfAbsent(key, k -> new ArrayList<>()).add(entry);
+            }
 
-                int subjectId = entry.getSubject().getSubjectId();
-                if (!legendRows.containsKey(subjectId)) {
-                    String room = entry.getSubject().isLab() ? entry.getRoom().getRoomName() : "";
-                    legendRows.put(subjectId, new Object[]{
-                            entry.getSubject().getSubjectCode(),
-                            entry.getSubject().getSubjectName(),
-                            entry.getTeacher().getName(),
-                            room
-                    });
-                }
+            // reserved periods of this class: "DAY-period" -> label (shown instead of "Free")
+            java.util.Map<Integer, String> reserved = reservedDAO.findByClassId(selected.getClassId());
+            java.util.Map<String, String> reservedByCell = new java.util.HashMap<>();
+            for (Slot sl : slotDAO.findAll()) {
+                String label = reserved.get(sl.getSlotId());
+                if (label != null) reservedByCell.put(sl.getDay() + "-" + sl.getPeriod(), label);
             }
 
             tableModel.setRowCount(0);
-            com.asiet.aids.timetable.model.Slot.Day[] days = com.asiet.aids.timetable.model.Slot.Day.values();
-
+            Slot.Day[] days = Slot.Day.values();
             for (int period = 1; period <= 7; period++) {
                 Object[] row = new Object[6];
                 row[0] = period;
-
                 for (int col = 0; col < days.length; col++) {
                     String key = days[col] + "-" + period;
-                    List<TimetableEntry> slotEntries = lookup.get(key);
-
-                    if (slotEntries == null || slotEntries.isEmpty()) {
-                        row[col + 1] = "Placement Training";
-                    } else if (slotEntries.size() == 1) {
-                        TimetableEntry entry = slotEntries.get(0);
-                        row[col + 1] = entry.getSubject().getSubjectName() + " - " + entry.getSubject().getSubjectCode();
-                    } else {
-                        StringBuilder sb = new StringBuilder();
-                        for (TimetableEntry e : slotEntries) {
-                            if (sb.length() > 0) sb.append(" | ");
-                            String batchLabel = (e.getBatch() != null) ? e.getBatch().toString() + ": " : "";
-                            sb.append(batchLabel).append(e.getSubject().getSubjectCode());
-                        }
-                        row[col + 1] = sb.toString();
-                    }
+                    row[col + 1] = describeForClass(lookup.get(key), reservedByCell.get(key));
                 }
                 tableModel.addRow(row);
             }
 
             legendModel.setRowCount(0);
-            for (Object[] legendRow : legendRows.values()) {
+            for (Object[] legendRow : buildClassLegend(entries)) {
                 legendModel.addRow(legendRow);
             }
         } catch (SQLException ex) {
             showError("Failed to load timetable: " + ex.getMessage());
         }
     }
+
+    // One cell of the class grid. Co-teachers of the same lab are stored as separate rows,
+    // so rows are grouped by batch + subject and each group is shown once.
+    static String describeForClass(List<TimetableEntry> slotEntries) {
+        return describeForClass(slotEntries, null);
+    }
+
+    // An empty cell shows its reserved label if the period is reserved, otherwise "Free".
+    static String describeForClass(List<TimetableEntry> slotEntries, String reservedLabel) {
+        if (slotEntries == null || slotEntries.isEmpty()) {
+            return (reservedLabel == null || reservedLabel.isEmpty()) ? FREE_LABEL : reservedLabel;
+        }
+
+        java.util.Map<String, TimetableEntry> groups = new java.util.LinkedHashMap<>();
+        for (TimetableEntry e : slotEntries) {
+            String key = (e.getBatch() == null ? "x" : String.valueOf(e.getBatch().getBatchId()))
+                    + "-" + e.getSubject().getSubjectId();
+            groups.putIfAbsent(key, e);
+        }
+
+        if (groups.size() == 1) {
+            TimetableEntry only = groups.values().iterator().next();
+            if (only.getBatch() == null) {
+                return only.getSubject().getSubjectName() + " - " + only.getSubject().getSubjectCode();
+            }
+        }
+
+        List<TimetableEntry> list = new ArrayList<>(groups.values());
+        list.sort(java.util.Comparator.comparing(
+                (TimetableEntry x) -> x.getBatch() == null ? "" : x.getBatch().toString()));
+
+        // one line per batch, so a long cell wraps instead of being cut off
+        List<String> parts = new ArrayList<>();
+        for (TimetableEntry e : list) {
+            StringBuilder sb = new StringBuilder();
+            if (e.getBatch() != null) sb.append(e.getBatch()).append(": ");
+            sb.append(e.getSubject().getSubjectCode());
+            if (e.getSubject().isLab()) sb.append(" @ ").append(e.getRoom().getRoomName());
+            parts.add(sb.toString());
+        }
+        return "<html>" + String.join("<br>", parts) + "</html>";
+    }
+
+    // One legend row per subject, listing every teacher and (for labs) every lab room used.
+    static List<Object[]> buildClassLegend(List<TimetableEntry> entries) {
+        java.util.Map<Integer, String[]> names = new java.util.LinkedHashMap<>();
+        java.util.Map<Integer, java.util.Set<String>> teachers = new java.util.HashMap<>();
+        java.util.Map<Integer, java.util.Set<String>> rooms = new java.util.HashMap<>();
+
+        for (TimetableEntry e : entries) {
+            int id = e.getSubject().getSubjectId();
+            names.putIfAbsent(id, new String[]{e.getSubject().getSubjectCode(), e.getSubject().getSubjectName()});
+            teachers.computeIfAbsent(id, k -> new java.util.LinkedHashSet<>()).add(e.getTeacher().getName());
+            if (e.getSubject().isLab()) {
+                rooms.computeIfAbsent(id, k -> new java.util.TreeSet<>()).add(e.getRoom().getRoomName());
+            }
+        }
+
+        List<Object[]> result = new ArrayList<>();
+        for (java.util.Map.Entry<Integer, String[]> en : names.entrySet()) {
+            int id = en.getKey();
+            result.add(new Object[]{
+                    en.getValue()[0],
+                    en.getValue()[1],
+                    String.join(", ", teachers.get(id)),
+                    rooms.containsKey(id) ? String.join(", ", rooms.get(id)) : ""
+            });
+        }
+        return result;
+    }
+
+    // ---------------- BUTTON HANDLERS ----------------
 
     private void onRegenerateClicked() {
         ClassGroup selected = (ClassGroup) classPicker.getSelectedItem();
@@ -238,6 +359,19 @@ for (int i = 1; i <= 5; i++) {
             loadClasses();
         }
     }
+
+    private void onReservePeriodsClicked() {
+        ClassGroup selected = (ClassGroup) classPicker.getSelectedItem();
+        if (selected == null) return;
+        try {
+            ReservePeriodsDialog dialog = new ReservePeriodsDialog(this, selected);
+            dialog.setVisible(true);
+            if (dialog.isSaved()) loadTimetableForSelectedClass();
+        } catch (SQLException ex) {
+            showError("Could not open reserved periods: " + ex.getMessage());
+        }
+    }
+
     private void loadCurrentView() {
         if ("Teacher".equals(modePicker.getSelectedItem())) loadTimetableForSelectedTeacher();
         else loadTimetableForSelectedClass();
@@ -245,10 +379,15 @@ for (int i = 1; i <= 5; i++) {
 
     private void onModeChanged() {
         boolean teacherMode = "Teacher".equals(modePicker.getSelectedItem());
+        boolean editable = viewingActiveTerm();
         classPicker.setVisible(!teacherMode);
         teacherPicker.setVisible(teacherMode);
-        regenerateButton.setEnabled(!teacherMode);
-        addClassButton.setEnabled(!teacherMode);
+        // the teacher view always shows the active term, so the term picker is off there
+        termPicker.setEnabled(!teacherMode);
+        regenerateButton.setEnabled(!teacherMode && editable);
+        addClassButton.setEnabled(!teacherMode && editable);
+        importButton.setEnabled(!teacherMode && editable);
+        reserveButton.setEnabled(!teacherMode && editable);
         if (teacherMode && teacherPicker.getItemCount() == 0) {
             loadTeachers();
         } else {
@@ -257,6 +396,8 @@ for (int i = 1; i <= 5; i++) {
         revalidate();
         repaint();
     }
+
+    // ---------------- TEACHER VIEW ----------------
 
     private void loadTeachers() {
         try {
@@ -320,7 +461,10 @@ for (int i = 1; i <= 5; i++) {
         }
         return sb.toString();
     }
-        private void onImportExcelClicked() {
+
+    // ---------------- IMPORT ----------------
+
+    private void onImportExcelClicked() {
         JFileChooser chooser = new JFileChooser();
         chooser.setDialogTitle("Choose the import template (.xlsx)");
         chooser.setFileFilter(new javax.swing.filechooser.FileNameExtensionFilter(
@@ -355,6 +499,7 @@ for (int i = 1; i <= 5; i++) {
             showError("Import failed: " + ex.getMessage());
         }
     }
+
     private void showError(String message) {
         JOptionPane.showMessageDialog(this, message, "Error", JOptionPane.ERROR_MESSAGE);
     }

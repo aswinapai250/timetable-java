@@ -9,6 +9,7 @@ public class ClassGroup {
     private String className;      // e.g. "S3AI"
     private int studentCount;
     private Room homeRoom;
+    private int termId;            // 0 = not set yet; save() then uses the active term
 
     public ClassGroup() {
     }
@@ -50,6 +51,14 @@ public class ClassGroup {
 
     public void setHomeRoom(Room homeRoom) {
         this.homeRoom = homeRoom;
+    }
+
+    public int getTermId() {
+        return termId;
+    }
+
+    public void setTermId(int termId) {
+        this.termId = termId;
     }
 
     /**

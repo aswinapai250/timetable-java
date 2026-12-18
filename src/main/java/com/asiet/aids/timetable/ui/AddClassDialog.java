@@ -1,46 +1,46 @@
 package com.asiet.aids.timetable.ui;
 
-import com.asiet.aids.timetable.dao.*;
-import com.asiet.aids.timetable.model.*;
+import com.asiet.aids.timetable.dao.SubjectDAO;
+import com.asiet.aids.timetable.dao.TeacherDAO;
+import com.asiet.aids.timetable.dao.TermDAO;
+import com.asiet.aids.timetable.model.Subject;
+import com.asiet.aids.timetable.model.Teacher;
+import com.asiet.aids.timetable.model.Term;
+import com.asiet.aids.timetable.service.ClassCreationService;
+import com.asiet.aids.timetable.service.ClassCreationService.SubjectSpec;
+import com.asiet.aids.timetable.service.TeacherMatcher;
 
 import javax.swing.*;
 import java.awt.*;
 import java.sql.SQLException;
-import java.util.List;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 
 /**
- * Dialog for adding a brand-new class: room, subjects (existing or new),
- * teachers (existing or new, matched by name with a confirm step), and
- * automatic batch-split handling based on student count vs lab capacity.
+ * Dialog for adding a brand-new class to the ACTIVE term.
  *
- * On Save, inserts happen in FK-safe order:
- * Room (if new) -> ClassGroup -> Batch (if split) -> Subject (if new) ->
- * Teacher (if new/confirmed) -> TeacherSubjectClass -> BatchAssignment (if split lab).
+ * You type the class name and student count and list the class's subjects. Each subject is picked from
+ * the catalog or typed in as new, and gets its teachers: one name for a theory subject, one or more
+ * (comma separated, lead first) for a lab. The home room is created automatically from the class name.
+ * Teachers are matched by name against existing teachers and you confirm each match.
+ * Everything is checked before anything is saved, and a failed save removes the half-created class.
  */
 public class AddClassDialog extends JDialog {
 
-    private final RoomDAO roomDAO = new RoomDAO();
     private final SubjectDAO subjectDAO = new SubjectDAO();
     private final TeacherDAO teacherDAO = new TeacherDAO();
-    private final ClassGroupDAO classGroupDAO = new ClassGroupDAO();
-    private final BatchDAO batchDAO = new BatchDAO();
-    private final BatchAssignmentDAO batchAssignmentDAO = new BatchAssignmentDAO();
-    private final TeacherSubjectClassDAO tscDAO = new TeacherSubjectClassDAO();
+    private final ClassCreationService creationService = new ClassCreationService();
 
     private JTextField classNameField;
     private JTextField studentCountField;
-    private JComboBox<Object> roomCombo;
-    private JPanel newRoomPanel;
-    private JTextField newRoomNameField;
-    private JComboBox<Room.Type> newRoomTypeCombo;
-    private JTextField newRoomCapacityField;
 
     private JPanel subjectRowsPanel;
     private final List<SubjectRow> subjectRows = new ArrayList<>();
 
-    private List<Room> existingRooms;
     private List<Subject> existingSubjects;
+    private Term activeTerm;
 
     private boolean saved = false;
 
@@ -58,13 +58,12 @@ public class AddClassDialog extends JDialog {
 
     private void loadReferenceData() {
         try {
-            existingRooms = roomDAO.findAll();
             existingSubjects = subjectDAO.findAll();
+            activeTerm = new TermDAO().findActive();
         } catch (SQLException e) {
-            existingRooms = new ArrayList<>();
             existingSubjects = new ArrayList<>();
             JOptionPane.showMessageDialog(this,
-                    "Could not load existing rooms/subjects: " + e.getMessage(),
+                    "Could not load subjects or the active term: " + e.getMessage(),
                     "Load Error", JOptionPane.ERROR_MESSAGE);
         }
     }
@@ -79,6 +78,11 @@ public class AddClassDialog extends JDialog {
 
         int row = 0;
 
+        gc.gridx = 0; gc.gridy = row; topPanel.add(new JLabel("Term:"), gc);
+        gc.gridx = 1; gc.gridy = row;
+        topPanel.add(new JLabel(activeTerm == null ? "NO ACTIVE TERM" : activeTerm.getTermName()), gc);
+        row++;
+
         gc.gridx = 0; gc.gridy = row; topPanel.add(new JLabel("Class Name:"), gc);
         classNameField = new JTextField(15);
         gc.gridx = 1; gc.gridy = row; topPanel.add(classNameField, gc);
@@ -89,43 +93,16 @@ public class AddClassDialog extends JDialog {
         gc.gridx = 1; gc.gridy = row; topPanel.add(studentCountField, gc);
         row++;
 
-        gc.gridx = 0; gc.gridy = row; topPanel.add(new JLabel("Room:"), gc);
-        roomCombo = new JComboBox<>();
-        for (Room r : existingRooms) roomCombo.addItem(r);
-        roomCombo.addItem("-- New Room --");
-        roomCombo.addActionListener(e -> toggleNewRoomPanel());
-        gc.gridx = 1; gc.gridy = row; topPanel.add(roomCombo, gc);
-        row++;
-
-        newRoomPanel = new JPanel(new GridBagLayout());
-        GridBagConstraints ngc = new GridBagConstraints();
-        ngc.insets = new Insets(2, 4, 2, 4);
-        ngc.fill = GridBagConstraints.HORIZONTAL;
-
-        ngc.gridx = 0; ngc.gridy = 0; newRoomPanel.add(new JLabel("New Room Name:"), ngc);
-        newRoomNameField = new JTextField(12);
-        ngc.gridx = 1; ngc.gridy = 0; newRoomPanel.add(newRoomNameField, ngc);
-
-        ngc.gridx = 0; ngc.gridy = 1; newRoomPanel.add(new JLabel("Room Type:"), ngc);
-        newRoomTypeCombo = new JComboBox<>(Room.Type.values());
-        ngc.gridx = 1; ngc.gridy = 1; newRoomPanel.add(newRoomTypeCombo, ngc);
-
-        ngc.gridx = 0; ngc.gridy = 2; newRoomPanel.add(new JLabel("Capacity:"), ngc);
-        newRoomCapacityField = new JTextField(12);
-        ngc.gridx = 1; ngc.gridy = 2; newRoomPanel.add(newRoomCapacityField, ngc);
-
-        newRoomPanel.setVisible(false);
         gc.gridx = 0; gc.gridy = row; gc.gridwidth = 2;
-        topPanel.add(newRoomPanel, gc);
+        topPanel.add(new JLabel("The classroom is created automatically from the class name."), gc);
         gc.gridwidth = 1;
-        row++;
 
         add(topPanel, BorderLayout.NORTH);
 
         subjectRowsPanel = new JPanel();
         subjectRowsPanel.setLayout(new BoxLayout(subjectRowsPanel, BoxLayout.Y_AXIS));
         JScrollPane scrollPane = new JScrollPane(subjectRowsPanel);
-        scrollPane.setPreferredSize(new Dimension(600, 300));
+        scrollPane.setPreferredSize(new Dimension(640, 340));
         scrollPane.setBorder(BorderFactory.createTitledBorder("Subjects"));
         add(scrollPane, BorderLayout.CENTER);
 
@@ -148,12 +125,6 @@ public class AddClassDialog extends JDialog {
         add(bottomPanel, BorderLayout.SOUTH);
     }
 
-    private void toggleNewRoomPanel() {
-        boolean isNew = "-- New Room --".equals(roomCombo.getSelectedItem());
-        newRoomPanel.setVisible(isNew);
-        pack();
-    }
-
     private void addSubjectRow() {
         SubjectRow rowPanel = new SubjectRow(existingSubjects);
         subjectRows.add(rowPanel);
@@ -163,180 +134,91 @@ public class AddClassDialog extends JDialog {
         pack();
     }
 
-    // ---------------- SAVE LOGIC ----------------
+    // ---------------- SAVE ----------------
 
     private void onSave() {
-        String className = classNameField.getText().trim();
-        String studentCountText = studentCountField.getText().trim();
-
-        if (className.isEmpty()) {
-            showError("Class name is required.");
+        if (activeTerm == null) {
+            showError("There is no active term. Mark a term active first.");
             return;
         }
+
+        String className = classNameField.getText().trim();
         int studentCount;
         try {
-            studentCount = Integer.parseInt(studentCountText);
+            studentCount = Integer.parseInt(studentCountField.getText().trim());
             if (studentCount <= 0) throw new NumberFormatException();
         } catch (NumberFormatException ex) {
             showError("Total students must be a positive number.");
             return;
         }
-        if (subjectRows.isEmpty()) {
-            showError("Add at least one subject.");
-            return;
-        }
-        for (SubjectRow row : subjectRows) {
-            String err = row.validateRow();
-            if (err != null) {
-                showError(err);
-                return;
-            }
-        }
 
         try {
-            // 1. Room (existing or new)
-            Room room = resolveRoom();
-            if (room == null) return; // error already shown
-
-            // 2. ClassGroup
-            ClassGroup classGroup = new ClassGroup();
-            classGroup.setClassName(className);
-            classGroup.setStudentCount(studentCount);
-            classGroup.setHomeRoom(room);
-            classGroupDAO.save(classGroup);
-
-            // 3. Determine batch split
-            List<Room> labs = roomDAO.findByType(Room.Type.LAB);
-            boolean needsSplit = !labs.isEmpty() && classGroup.needsBatchSplit(labs.get(0).getCapacity());
-            Batch batchA = null;
-            Batch batchB = null;
-            if (needsSplit) {
-                int half = studentCount / 2;
-                int rest = studentCount - half;
-                batchA = new Batch();
-                batchA.setClassGroup(classGroup);
-                batchA.setBatchName("A");
-                batchA.setStudentCount(half);
-                batchDAO.save(batchA);
-
-                batchB = new Batch();
-                batchB.setClassGroup(classGroup);
-                batchB.setBatchName("B");
-                batchB.setStudentCount(rest);
-                batchDAO.save(batchB);
-            }
-
-            // 4. Per-subject: resolve subject, resolve teacher, save TSC (+ BatchAssignment if lab+split)
+            // 1. Resolve teacher names (with confirmation) before anything is saved
+            Map<String, Teacher> resolved = new HashMap<>();
+            List<SubjectSpec> specs = new ArrayList<>();
             for (SubjectRow row : subjectRows) {
-                Subject subject = resolveSubject(row);
-                Teacher teacher = resolveTeacher(row.getTeacherName());
-                if (teacher == null) return; // user cancelled mid-flow
-
-                TeacherSubjectClass tsc = new TeacherSubjectClass();
-                tsc.setTeacher(teacher);
-                tsc.setSubject(subject);
-                tsc.setClassGroup(classGroup);
-                tscDAO.save(tsc);
-
-                if (subject.isLab() && needsSplit) {
-                    Batch assignedBatch = "A".equals(row.getSelectedBatchLabel()) ? batchA : batchB;
-                    BatchAssignment ba = new BatchAssignment();
-                    ba.setBatch(assignedBatch);
-                    ba.setSubject(subject);
-                    ba.setTeacher(teacher);
-                    batchAssignmentDAO.save(ba);
+                String err = row.validateRow();
+                if (err != null) {
+                    showError(err);
+                    return;
                 }
+                SubjectSpec spec = row.toSpec();
+                for (String name : row.getTeacherNames()) {
+                    Teacher t = resolveTeacher(name, resolved);
+                    if (t == null) return;   // cancelled
+                    spec.team.add(t);
+                }
+                specs.add(spec);
             }
+
+            // 2. Validate and save in one go (the service removes a half-created class on failure)
+            creationService.create(className, studentCount, specs);
 
             saved = true;
             JOptionPane.showMessageDialog(this,
-                    "Class '" + className + "' created successfully.",
+                    "Class '" + className + "' created in " + activeTerm.getTermName()
+                            + ".\nSelect it and click Regenerate to build its timetable.",
                     "Success", JOptionPane.INFORMATION_MESSAGE);
             dispose();
 
+        } catch (IllegalArgumentException ex) {
+            showError(ex.getMessage());
         } catch (SQLException ex) {
             showError("Database error while saving: " + ex.getMessage());
         }
     }
 
-    private Room resolveRoom() throws SQLException {
-        Object selected = roomCombo.getSelectedItem();
-        if (selected instanceof Room) {
-            return (Room) selected;
-        }
-        // new room
-        String name = newRoomNameField.getText().trim();
-        String capacityText = newRoomCapacityField.getText().trim();
-        if (name.isEmpty()) {
-            showError("New room name is required.");
-            return null;
-        }
-        int capacity;
-        try {
-            capacity = Integer.parseInt(capacityText);
-        } catch (NumberFormatException ex) {
-            showError("Room capacity must be a number.");
-            return null;
-        }
-        Room room = new Room();
-        room.setRoomName(name);
-        room.setType((Room.Type) newRoomTypeCombo.getSelectedItem());
-        room.setCapacity(capacity);
-        roomDAO.save(room);
-        return room;
-    }
-
-    private Subject resolveSubject(SubjectRow row) throws SQLException {
-        if (row.isExistingSubjectSelected()) {
-            return row.getSelectedExistingSubject();
-        }
-        Subject subject = new Subject();
-        subject.setSubjectCode(row.getNewSubjectCode());
-        subject.setSubjectName(row.getNewSubjectName());
-        subject.setType(row.getNewSubjectType());
-        subject.setWeeklyHours(row.getNewSubjectWeeklyHours());
-        subject.setSessionLength(row.getNewSubjectSessionLength());
-        subjectDAO.save(subject);
-        return subject;
-    }
-
     /**
-     * Looks up a teacher by name (case-insensitive). If matches exist, asks the
-     * user to confirm whether it's the same person. Returns the resolved
-     * Teacher, or null if the user cancelled.
+     * Looks the typed name up among existing teachers, ignoring case, titles, spaces and dots, and also
+     * offering names that differ by one letter (e.g. "Resmi V" for "Reshmi V"). Each candidate is shown with
+     * its email and the person confirms whether it is the same teacher. If none is confirmed, a new, unsaved
+     * Teacher is returned. The same name always resolves to the same object within one save.
+     * Returns null if the user cancelled.
      */
-    private Teacher resolveTeacher(String name) throws SQLException {
-        List<Teacher> allTeachers = teacherDAO.findAll();
-        Teacher existingMatch = null;
-        for (Teacher t : allTeachers) {
-            if (t.getName().equalsIgnoreCase(name.trim())) {
-                existingMatch = t;
-                break; // edge case of multiple matches: out of scope for now
-            }
-        }
+    private Teacher resolveTeacher(String name, Map<String, Teacher> cache) throws SQLException {
+        String key = name.trim().toLowerCase();
+        if (cache.containsKey(key)) return cache.get(key);
 
-        if (existingMatch != null) {
+        for (Teacher candidate : TeacherMatcher.candidates(name, teacherDAO.findAll())) {
             int choice = JOptionPane.showConfirmDialog(this,
-                    "Found existing teacher: " + existingMatch.getName() +
-                            " (" + existingMatch.getEmail() + ").\nIs this the same person?",
-                    "Confirm Teacher", JOptionPane.YES_NO_OPTION);
+                    "You typed: " + name.trim() + "\nFound in the database: " + candidate.getName() +
+                            " (" + candidate.getEmail() + ")\nIs this the same person?",
+                    "Confirm Teacher", JOptionPane.YES_NO_CANCEL_OPTION);
+            if (choice == JOptionPane.CANCEL_OPTION || choice == JOptionPane.CLOSED_OPTION) return null;
             if (choice == JOptionPane.YES_OPTION) {
-                return existingMatch;
+                cache.put(key, candidate);
+                return candidate;
             }
-            // fall through to create new
         }
 
-        Teacher newTeacher = new Teacher();
-        newTeacher.setName(name.trim());
-        newTeacher.setEmail("placeholder_" + System.currentTimeMillis() + "@example.com");
-        newTeacher.setPasswordHash("changeme");
-        newTeacher.setMaxWeeklyHours(20);
-        teacherDAO.save(newTeacher);
-        return newTeacher;
+        Teacher fresh = new Teacher();
+        fresh.setName(name.trim());
+        cache.put(key, fresh);
+        return fresh;
     }
 
     private void showError(String message) {
-        JOptionPane.showMessageDialog(this, message, "Validation Error", JOptionPane.ERROR_MESSAGE);
+        JOptionPane.showMessageDialog(this, message, "Cannot save", JOptionPane.ERROR_MESSAGE);
     }
 
     // ---------------- SUBJECT ROW COMPONENT ----------------
@@ -349,8 +231,7 @@ public class AddClassDialog extends JDialog {
         private final JComboBox<Subject.Type> newTypeCombo;
         private final JTextField newWeeklyHoursField;
         private final JTextField newSessionLengthField;
-        private final JTextField teacherNameField;
-        private final JComboBox<String> batchCombo;
+        private final JTextField teachersField;
 
         SubjectRow(List<Subject> existingSubjects) {
             setLayout(new GridBagLayout());
@@ -386,7 +267,7 @@ public class AddClassDialog extends JDialog {
             ngc.gridx = 1; ngc.gridy = 1; newSubjectPanel.add(newTypeCombo, ngc);
             ngc.gridx = 2; ngc.gridy = 1; newSubjectPanel.add(new JLabel("Weekly Hrs:"), ngc);
             ngc.gridx = 3; ngc.gridy = 1; newSubjectPanel.add(newWeeklyHoursField, ngc);
-            ngc.gridx = 0; ngc.gridy = 2; newSubjectPanel.add(new JLabel("Session Len:"), ngc);
+            ngc.gridx = 0; ngc.gridy = 2; newSubjectPanel.add(new JLabel("Session Len (labs):"), ngc);
             ngc.gridx = 1; ngc.gridy = 2; newSubjectPanel.add(newSessionLengthField, ngc);
 
             newSubjectPanel.setVisible(false);
@@ -394,14 +275,14 @@ public class AddClassDialog extends JDialog {
             add(newSubjectPanel, gc);
             gc.gridwidth = 1;
 
-            teacherNameField = new JTextField(16);
-            gc.gridx = 0; gc.gridy = 2; add(new JLabel("Teacher Name:"), gc);
-            gc.gridx = 1; gc.gridy = 2; add(teacherNameField, gc);
+            teachersField = new JTextField(28);
+            teachersField.setToolTipText("Theory: one name. Lab: one or more names separated by commas, lead teacher first.");
+            gc.gridx = 0; gc.gridy = 2; add(new JLabel("Teachers:"), gc);
+            gc.gridx = 1; gc.gridy = 2; add(teachersField, gc);
 
-            batchCombo = new JComboBox<>(new String[]{"A", "B"});
-            batchCombo.setToolTipText("Only used if this class needs a batch split and this is a lab subject.");
-            gc.gridx = 0; gc.gridy = 3; add(new JLabel("Batch (if split):"), gc);
-            gc.gridx = 1; gc.gridy = 3; add(batchCombo, gc);
+            gc.gridx = 0; gc.gridy = 3; gc.gridwidth = 2;
+            add(new JLabel("Theory: one teacher.  Lab: names separated by commas, lead first."), gc);
+            gc.gridwidth = 1;
         }
 
         private void toggleNewSubjectPanel() {
@@ -409,55 +290,62 @@ public class AddClassDialog extends JDialog {
             newSubjectPanel.setVisible(isNew);
             revalidate();
             repaint();
+            Window w = SwingUtilities.getWindowAncestor(this);
+            if (w != null) w.pack();
         }
 
         boolean isExistingSubjectSelected() {
             return subjectCombo.getSelectedItem() instanceof Subject;
         }
 
-        Subject getSelectedExistingSubject() {
-            return (Subject) subjectCombo.getSelectedItem();
+        /** The teacher names typed in, trimmed, empties dropped, repeats (ignoring case) removed. */
+        List<String> getTeacherNames() {
+            List<String> names = new ArrayList<>();
+            for (String part : teachersField.getText().split(",")) {
+                String n = part.trim();
+                if (n.isEmpty()) continue;
+                boolean dup = false;
+                for (String existing : names) {
+                    if (existing.equalsIgnoreCase(n)) dup = true;
+                }
+                if (!dup) names.add(n);
+            }
+            return names;
         }
 
-        String getNewSubjectCode() { return newCodeField.getText().trim(); }
-        String getNewSubjectName() { return newNameField.getText().trim(); }
-        Subject.Type getNewSubjectType() { return (Subject.Type) newTypeCombo.getSelectedItem(); }
-
-        int getNewSubjectWeeklyHours() {
-            try { return Integer.parseInt(newWeeklyHoursField.getText().trim()); }
-            catch (NumberFormatException e) { return 0; }
+        private static int parseInt(String text, int fallback) {
+            try {
+                return Integer.parseInt(text.trim());
+            } catch (NumberFormatException e) {
+                return fallback;
+            }
         }
 
-        int getNewSubjectSessionLength() {
-            try { return Integer.parseInt(newSessionLengthField.getText().trim()); }
-            catch (NumberFormatException e) { return 1; }
+        SubjectSpec toSpec() {
+            SubjectSpec spec = new SubjectSpec();
+            if (isExistingSubjectSelected()) {
+                spec.existingSubject = (Subject) subjectCombo.getSelectedItem();
+            } else {
+                spec.newCode = newCodeField.getText().trim();
+                spec.newName = newNameField.getText().trim();
+                spec.newType = (Subject.Type) newTypeCombo.getSelectedItem();
+                spec.newWeeklyHours = parseInt(newWeeklyHoursField.getText(), 0);
+                spec.newSessionLength = parseInt(newSessionLengthField.getText(), 0);
+            }
+            return spec;
         }
 
-        String getTeacherName() { return teacherNameField.getText().trim(); }
-        String getSelectedBatchLabel() { return (String) batchCombo.getSelectedItem(); }
-
-        /** Returns an error message if this row is invalid, or null if OK. */
+        /** Quick check of what the person typed; the service checks the rest. */
         String validateRow() {
-            if (getTeacherName().isEmpty()) {
-                return "Every subject row needs a teacher name.";
+            if (getTeacherNames().isEmpty()) {
+                return "Every subject row needs at least one teacher name.";
             }
             if (!isExistingSubjectSelected()) {
-                if (getNewSubjectCode().isEmpty() || getNewSubjectName().isEmpty()) {
+                if (newCodeField.getText().trim().isEmpty() || newNameField.getText().trim().isEmpty()) {
                     return "New subject rows need both a code and a name.";
                 }
-                try {
-                    int wh = Integer.parseInt(newWeeklyHoursField.getText().trim());
-                    if (wh <= 0) throw new NumberFormatException();
-                } catch (NumberFormatException e) {
-                    return "New subject '" + getNewSubjectCode() + "' needs a valid weekly hours value.";
-                }
-                if (getNewSubjectType() == Subject.Type.LAB) {
-                    try {
-                        int sl = Integer.parseInt(newSessionLengthField.getText().trim());
-                        if (sl <= 0) throw new NumberFormatException();
-                    } catch (NumberFormatException e) {
-                        return "New lab subject '" + getNewSubjectCode() + "' needs a valid session length.";
-                    }
+                if (parseInt(newWeeklyHoursField.getText(), 0) <= 0) {
+                    return "New subject '" + newCodeField.getText().trim() + "' needs a valid weekly hours value.";
                 }
             }
             return null;

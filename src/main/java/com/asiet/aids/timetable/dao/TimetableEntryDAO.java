@@ -282,14 +282,7 @@ public boolean anotherSubjectAlreadyDoubledOnDay(int classId, int subjectId, int
      * Returns everything a single teacher teaches across all classes -
      * this is exactly what the Teacher Portal (view own schedule) needs.
      */
-    public List<TimetableEntry> findByTeacherId(int teacherId) throws SQLException {
-        String sql = "SELECT * FROM timetable_entry WHERE teacher_id = ?";
-        return queryList(sql, teacherId);
-    }
-public List<TimetableEntry> findAllExceptClass(int classId) throws SQLException {
-    String sql = "SELECT * FROM timetable_entry WHERE class_id != ?";
-    return queryList(sql, classId);
-}
+    
     private List<TimetableEntry> queryList(String sql, int id) throws SQLException {
         List<TimetableEntry> entries = new ArrayList<>();
 
@@ -340,15 +333,54 @@ public List<TimetableEntry> findAllExceptClass(int classId) throws SQLException 
  * Wipes the ENTIRE timetable_entry table - used only by
  * generateForAllClasses() for the all-or-nothing full regeneration.
  */
-public void deleteAll() throws SQLException {
-    String sql = "DELETE FROM timetable_entry";
-
-    try (Connection conn = DBConnection.getConnection();
-         Statement stmt = conn.createStatement()) {
-
-        stmt.executeUpdate(sql);
+/**
+     * Everything a single teacher teaches in the ACTIVE term - what the Teacher Portal
+     * and the admin's Teacher view need. Finished terms never show up here.
+     */
+    public List<TimetableEntry> findByTeacherId(int teacherId) throws SQLException {
+        String sql = "SELECT te.* FROM timetable_entry te JOIN `class` c ON c.class_id = te.class_id " +
+                "WHERE te.teacher_id = ? AND c.term_id = (SELECT term_id FROM term WHERE is_active = 1)";
+        return queryList(sql, teacherId);
     }
-}
+
+    /**
+     * The other classes of the SAME term as the given class. Classes of other terms
+     * never occupy teachers or rooms, so the engine ignores them.
+     */
+    public List<TimetableEntry> findAllExceptClass(int classId) throws SQLException {
+        String sql = "SELECT te.* FROM timetable_entry te JOIN `class` c ON c.class_id = te.class_id " +
+                "WHERE te.class_id != ? AND c.term_id = (SELECT term_id FROM `class` WHERE class_id = ?)";
+        List<TimetableEntry> entries = new ArrayList<>();
+
+        try (Connection conn = DBConnection.getConnection();
+             PreparedStatement stmt = conn.prepareStatement(sql)) {
+
+            stmt.setInt(1, classId);
+            stmt.setInt(2, classId);
+
+            try (ResultSet rs = stmt.executeQuery()) {
+                while (rs.next()) {
+                    entries.add(mapRow(rs));
+                }
+            }
+        }
+        return entries;
+    }
+
+    /**
+     * Wipes the timetable of the ACTIVE term only - used by generateForAllClasses().
+     * Archived terms are kept.
+     */
+    public void deleteAll() throws SQLException {
+        String sql = "DELETE te FROM timetable_entry te JOIN `class` c ON c.class_id = te.class_id " +
+                "WHERE c.term_id = (SELECT term_id FROM term WHERE is_active = 1)";
+
+        try (Connection conn = DBConnection.getConnection();
+             Statement stmt = conn.createStatement()) {
+
+            stmt.executeUpdate(sql);
+        }
+    }
 
     /**
      * Marks an entry as substituted and swaps in the new teacher -
